@@ -14,4 +14,4 @@
 
 网站的 TouhouNCM 介绍页提供 GitHub、国内直链和百度网盘三个下载入口。
 
-安装程序由 `installer/TouhouNCM.iss` 构建，版本号从 `package.json` 读取。安装位置为当前用户的 `%LOCALAPPDATA%\Pachi\NcmImmersive`，与旧 ZIP 安装方式保持一致。程序更新保留客户端路径和网易云自身设置。
+安装程序由 `installer/TouhouNCM.iss` 构建，版本号从 `package.json` 读取。首次安装可选择目录，默认位置为当前用户的 `%LOCALAPPDATA%\Pachi\NcmImmersive`，与旧 ZIP 安装方式一致。覆盖安装和自动更新沿用已安装的位置。程序更新保留客户端路径和网易云自身设置。

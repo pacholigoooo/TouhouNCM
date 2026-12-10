@@ -2,6 +2,8 @@
   #error AppVersion must be supplied by scripts/package.cjs
 #endif
 
+#define UserDataDir "{localappdata}\Pachi\NcmImmersive"
+
 [Setup]
 AppId={{A43B9781-56A8-4F5F-9277-B072764C99A8}
 AppName=TouhouNCM
@@ -10,13 +12,13 @@ AppPublisher=pachi
 AppPublisherURL=https://github.com/pacholigoooo/TouhouNCM
 AppSupportURL=https://github.com/pacholigoooo/TouhouNCM/issues
 AppUpdatesURL=https://github.com/pacholigoooo/TouhouNCM/releases/latest
-DefaultDirName={localappdata}\Pachi\NcmImmersive
+DefaultDirName={#UserDataDir}
 DefaultGroupName=TouhouNCM
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-DisableDirPage=yes
+DisableDirPage=auto
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 UsePreviousTasks=yes
@@ -62,28 +64,51 @@ Filename: "{app}\NcmImmersive.exe"; Description: "启动 TouhouNCM"; Flags: post
 
 [InstallDelete]
 ; The ZIP installer used this script before Windows uninstall registration existed.
-Type: files; Name: "{app}\Uninstall.ps1"
+Type: files; Name: "{app}\Uninstall.ps1"; Check: IsDefaultDir
 
 [UninstallDelete]
-Type: files; Name: "{app}\session.txt"
-Type: files; Name: "{app}\attach-error.txt"
-Type: files; Name: "{app}\caption-region.txt"
-Type: files; Name: "{app}\caption-region.txt.tmp"
-Type: files; Name: "{app}\updates\setup-*.exe"
-Type: files; Name: "{app}\updates\last-install.log"
+Type: files; Name: "{#UserDataDir}\session.txt"
+Type: files; Name: "{#UserDataDir}\attach-error.txt"
+Type: files; Name: "{#UserDataDir}\caption-region.txt"
+Type: files; Name: "{#UserDataDir}\caption-region.txt.tmp"
+Type: files; Name: "{code:UpdateCache}\setup-*.exe"
+Type: files; Name: "{code:UpdateCache}\last-install.log"
+Type: dirifempty; Name: "{code:UpdateCache}"
 Type: dirifempty; Name: "{app}\updates"
 
 [Code]
-function StopSession: Boolean;
+function IsDefaultDir: Boolean;
+begin
+  Result := SameText(ExpandConstant('{app}'), ExpandConstant('{#UserDataDir}'));
+end;
+
+{ Keep custom installations in sync with ReleaseUpdater.CacheDirectory. }
+function UpdateCache(Param: String): String;
+begin
+  Result := ExpandConstant('{app}\updates');
+  if not IsDefaultDir then
+    Result := Result + '\TouhouNCM';
+end;
+
+function InstalledDir: String;
+begin
+  if not RegQueryStringValue(HKCU, ExpandConstant(
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1'),
+    'InstallLocation', Result) or (Result = '') then
+    Result := ExpandConstant('{#UserDataDir}');
+  Result := RemoveBackslashUnlessRoot(Result);
+end;
+
+function StopSession(const Directory: String): Boolean;
 var
   Launcher: String;
   ExitCode: Integer;
 begin
   Result := True;
-  Launcher := ExpandConstant('{app}\NcmImmersive.exe');
+  Launcher := AddBackslash(Directory) + 'NcmImmersive.exe';
   if FileExists(Launcher) and
-    (FileExists(ExpandConstant('{app}\session.txt')) or
-     FileExists(ExpandConstant('{app}\caption-region.txt'))) then
+    (FileExists(ExpandConstant('{#UserDataDir}\session.txt')) or
+     FileExists(ExpandConstant('{#UserDataDir}\caption-region.txt'))) then
     Result := Exec(Launcher, '--detach', '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
       and (ExitCode = 0);
 end;
@@ -94,15 +119,18 @@ begin
   if WizardSilent and (ExpandConstant('{param:TOUHOUNCMAUTO|0}') = '1') then
   begin
     if CheckForMutexes('Local\Pachi.NcmImmersive.Launch,Local\Pachi.NcmImmersive.Mini.Host') then
-      Result := '网易云已重新打开，将在下次退出时更新。';
+      Result := '网易云已重新打开，将在下次退出时更新。'
+    { A legacy ZIP copy can still request an update to the old default directory. }
+    else if not SameText(InstalledDir, ExpandConstant('{app}')) then
+      Result := '安装目录与已注册的位置不一致，请从已安装的 TouhouNCM 检查更新。';
     Exit;
   end;
-  if not StopSession then
+  if not StopSession(InstalledDir) then
     Result := '请先从系统托盘退出网易云音乐，再点击“安装”。';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usUninstall) and not StopSession then
+  if (CurUninstallStep = usUninstall) and not StopSession(ExpandConstant('{app}')) then
     RaiseException('请先从系统托盘退出网易云音乐，再重新卸载。');
 end;

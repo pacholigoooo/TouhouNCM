@@ -19,6 +19,8 @@ internal sealed class ReleaseUpdater : IDisposable
     const string Releases = "https://github.com/" + Repository + "/releases/";
     internal const string Mirror = "https://www.touhou-life.top/updates/touhouncm/";
     static readonly TimeSpan NetworkIdle = TimeSpan.FromSeconds(20);
+    static readonly string DefaultDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pachi", "NcmImmersive");
     const long MaxInstallerBytes = 256 * 1024 * 1024;
     static readonly Regex Tag = new Regex(@"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z");
 
@@ -33,23 +35,35 @@ internal sealed class ReleaseUpdater : IDisposable
     internal ReleaseUpdater()
     {
         installDir = Path.GetDirectoryName(Application.ExecutablePath);
-        cache = Path.Combine(installDir, "updates");
+        cache = CacheDirectory(installDir);
         Version version = Assembly.GetExecutingAssembly().GetName().Version;
         installed = new Version(version.Major, version.Minor, version.Build);
         phase = IsInstalled(installDir) ? "idle" : "portable";
     }
 
+    internal static string CacheDirectory(string directory)
+    {
+        // The legacy directory belongs to TouhouNCM. A custom folder may contain other apps' updates.
+        string updates = Path.Combine(directory, "updates");
+        return String.Equals(directory, DefaultDir, StringComparison.OrdinalIgnoreCase)
+            ? updates : Path.Combine(updates, "TouhouNCM");
+    }
+
+    internal static bool MatchesInstallLocation(string directory, string registered)
+    {
+        string location = String.IsNullOrEmpty(registered) ? DefaultDir : registered.TrimEnd('\\');
+        return String.Equals(directory, location, StringComparison.OrdinalIgnoreCase);
+    }
+
     static bool IsInstalled(string directory)
     {
-        string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pachi", "NcmImmersive");
-        if (String.Equals(directory, standard, StringComparison.OrdinalIgnoreCase)) return true;
         try
         {
             using (var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
             using (var key = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{A43B9781-56A8-4F5F-9277-B072764C99A8}_is1"))
             {
                 string location = key == null ? null : key.GetValue("InstallLocation") as string;
-                return !String.IsNullOrEmpty(location) && String.Equals(directory, location.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+                return MatchesInstallLocation(directory, location);
             }
         }
         catch (System.Security.SecurityException) { return false; }

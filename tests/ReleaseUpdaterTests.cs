@@ -65,7 +65,15 @@ static class ReleaseUpdaterTests
 
     static async Task Run(string dir)
     {
-        string cache = Path.Combine(dir, "updates");
+        dir = Path.Combine(dir, "东方 Music");
+        string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pachi", "NcmImmersive");
+        Require(ReleaseUpdater.MatchesInstallLocation(standard, null) &&
+            ReleaseUpdater.CacheDirectory(standard) == Path.Combine(standard, "updates"), "Legacy install path changed.");
+        Require(ReleaseUpdater.MatchesInstallLocation(dir, dir + "\\") &&
+            !ReleaseUpdater.MatchesInstallLocation(standard, dir) &&
+            !ReleaseUpdater.MatchesInstallLocation(dir, null), "The registered installation should take precedence.");
+        string cache = ReleaseUpdater.CacheDirectory(dir);
+        Require(cache == Path.Combine(dir, "updates", "TouhouNCM"), "Custom installs need a private update cache.");
         var github = new GitHub();
         using (var http = new HttpClient(github))
         {
@@ -116,6 +124,8 @@ static class ReleaseUpdaterTests
             string marker = Path.Combine(dir, "installed.txt");
             Require(SpinWait.SpinUntil(() => File.Exists(marker), 8000), "Setup did not start.");
             string[] args = File.ReadAllLines(marker);
+            Require(args.Contains("/DIR=" + dir) && args.Contains("/LOG=" + Path.Combine(cache, "last-install.log")),
+                "Setup should receive the installation and log paths as whole arguments.");
             Require(args.Contains("/VERYSILENT") && args.Contains("/NORESTART") && args.Contains("/NOCLOSEAPPLICATIONS") &&
                 args.Contains("/TOUHOUNCMAUTO=1"), "Unexpected setup arguments.");
         }
