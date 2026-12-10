@@ -65,6 +65,7 @@ static class ReleaseUpdaterTests
 
     static async Task Run(string dir)
     {
+        dir = Path.Combine(dir, "东方 Music");
         string cache = Path.Combine(dir, "updates");
         var github = new GitHub();
         using (var http = new HttpClient(github))
@@ -116,6 +117,8 @@ static class ReleaseUpdaterTests
             string marker = Path.Combine(dir, "installed.txt");
             Require(SpinWait.SpinUntil(() => File.Exists(marker), 8000), "Setup did not start.");
             string[] args = File.ReadAllLines(marker);
+            Require(args.Contains("/DIR=" + dir) && args.Contains("/LOG=" + Path.Combine(cache, "last-install.log")),
+                "Setup should receive the installation and log paths as whole arguments.");
             Require(args.Contains("/VERYSILENT") && args.Contains("/NORESTART") && args.Contains("/NOCLOSEAPPLICATIONS") &&
                 args.Contains("/TOUHOUNCMAUTO=1"), "Unexpected setup arguments.");
         }
