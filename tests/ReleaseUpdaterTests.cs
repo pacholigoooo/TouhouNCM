@@ -66,7 +66,14 @@ static class ReleaseUpdaterTests
     static async Task Run(string dir)
     {
         dir = Path.Combine(dir, "东方 Music");
-        string cache = Path.Combine(dir, "updates");
+        string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pachi", "NcmImmersive");
+        Require(ReleaseUpdater.MatchesInstallLocation(standard, null) &&
+            ReleaseUpdater.CacheDirectory(standard) == Path.Combine(standard, "updates"), "Legacy install path changed.");
+        Require(ReleaseUpdater.MatchesInstallLocation(dir, dir + "\\") &&
+            !ReleaseUpdater.MatchesInstallLocation(standard, dir) &&
+            !ReleaseUpdater.MatchesInstallLocation(dir, null), "The registered installation should take precedence.");
+        string cache = ReleaseUpdater.CacheDirectory(dir);
+        Require(cache == Path.Combine(dir, "updates", "TouhouNCM"), "Custom installs need a private update cache.");
         var github = new GitHub();
         using (var http = new HttpClient(github))
         {

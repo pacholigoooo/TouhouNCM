@@ -64,18 +64,32 @@ Filename: "{app}\NcmImmersive.exe"; Description: "启动 TouhouNCM"; Flags: post
 
 [InstallDelete]
 ; The ZIP installer used this script before Windows uninstall registration existed.
-Type: files; Name: "{app}\Uninstall.ps1"; Check: SameText(ExpandConstant('{app}'), ExpandConstant('{#UserDataDir}'))
+Type: files; Name: "{app}\Uninstall.ps1"; Check: IsDefaultDir
 
 [UninstallDelete]
 Type: files; Name: "{#UserDataDir}\session.txt"
 Type: files; Name: "{#UserDataDir}\attach-error.txt"
 Type: files; Name: "{#UserDataDir}\caption-region.txt"
 Type: files; Name: "{#UserDataDir}\caption-region.txt.tmp"
-Type: files; Name: "{app}\updates\setup-*.exe"
-Type: files; Name: "{app}\updates\last-install.log"
+Type: files; Name: "{code:UpdateCache}\setup-*.exe"
+Type: files; Name: "{code:UpdateCache}\last-install.log"
+Type: dirifempty; Name: "{code:UpdateCache}"
 Type: dirifempty; Name: "{app}\updates"
 
 [Code]
+function IsDefaultDir: Boolean;
+begin
+  Result := SameText(ExpandConstant('{app}'), ExpandConstant('{#UserDataDir}'));
+end;
+
+{ Keep custom installations in sync with ReleaseUpdater.CacheDirectory. }
+function UpdateCache(Param: String): String;
+begin
+  Result := ExpandConstant('{app}\updates');
+  if not IsDefaultDir then
+    Result := Result + '\TouhouNCM';
+end;
+
 function InstalledDir: String;
 begin
   if not RegQueryStringValue(HKCU, ExpandConstant(
