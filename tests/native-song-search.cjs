@@ -54,13 +54,15 @@ function fixture() {
     Object.assign(loader.m, entry[1]);
     for (const [id] of entry[2]) loader(id);
   };
+  const timers = new Set();
   const window = { document, console, AbortController, webpackJsonp: jsonp,
-    setInterval: () => 1, clearInterval() {}, setTimeout: () => 2, clearTimeout() {} };
+    setInterval: () => 1, clearInterval() {},
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } };
   for (const [name, marker] of Object.entries({dg:"/api/search/song/list/page",Ke:"/api/play-record/song/list",Uh:"/api/v1/play/record",lc:"/api/star/song/filter/tag/list",Gg:"/api/song/lyric/v1"})) {
     loader.c[15].exports[name].toString = () => "query => request(\"" + marker + "\", query)";
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/renderer/client-api.js"), "utf8") + "\n" + source, { window, console });
-  return { bridge: window.NCMImmersiveBridge, searches, histories, ranks, tagRequests, lyricRequests, actions, state, loader, jsonp,
+  return { bridge: window.NCMImmersiveBridge, searches, histories, ranks, tagRequests, lyricRequests, actions, state, loader, jsonp, timers,
     collapseCount: () => collapseCount, setAddEffect(fn) { addEffect = fn; } };
 }
 
@@ -71,6 +73,17 @@ function song(id, name = '同名歌曲') {
 }
 
 (async () => {
+  const stalled = fixture();
+  const searchTimeout = assert.rejects(stalled.bridge.searchSongs("test"), /超时/);
+  const historyTimeout = assert.rejects(stalled.bridge.recentHistory(), /超时/);
+  for (const expire of [...stalled.timers]) expire();
+  await Promise.all([searchTimeout, historyTimeout]);
+  assert.equal(stalled.timers.size, 0);
+  stalled.searches[0].resolve({ list: [song("999")] });
+  await flush();
+  assert.equal((await stalled.bridge.enqueueSong("999")).ok, false);
+  stalled.bridge.dispose();
+  console.log("PASS stalled native requests time out and discard late search results");
   const f = fixture();
   const results = f.bridge.searchSongs('  歌名 社团  ');
   assert.equal(f.searches.length, 1);
@@ -80,6 +93,7 @@ function song(id, name = '同名歌曲') {
   assert.deepEqual(Object.keys(f.loader.m), ['15']);
   assert.deepEqual(Object.keys(f.loader.c), ['15']);
   const credited = Object.assign(song('101'), {
+    artists: [{ name: '社团甲' }, null, '歌手乙'],
     alias: ['東方星蓮船より “小さな小さな賢将”', ''],
     transNames: ['同名歌曲中文名', '東方星蓮船より “小さな小さな賢将”']
   });
@@ -200,7 +214,7 @@ function song(id, name = '同名歌曲') {
   const history = fixture();
   const records = history.bridge.recentHistory();
   assert.deepEqual(plain(history.histories[0].query), { limit: 50, offset: 0 });
-  history.histories[0].resolve([Object.assign(song('999'), { playtime: 1 }),
+  history.histories[0].resolve([null, Object.assign(song('999'), { playtime: 1 }),
     ...Array.from({ length: 55 }, (_, i) => Object.assign(song(String(2000 + i)), { playtime: 100 + i })),
     Object.assign(song('2054'), { playtime: 154 })]);
   const recent = plain(await records);

@@ -15,6 +15,12 @@ if (!compiler) {
   throw new Error("请安装 Inno Setup 6.5+，或将 ISCC_PATH 设置为 ISCC.exe 的完整路径。");
 }
 
+// Always compile the payload that matches this checkout. Inno reads its own
+// version independently and would otherwise happily wrap a stale dist EXE.
+const options = process.argv.includes("--without-art") ? ["--without-art"] : [];
+cp.execFileSync(process.execPath, [path.join(__dirname, "build.cjs"), ...options],
+  { cwd: root, stdio: "inherit", windowsHide: true });
+
 const result = cp.spawnSync(compiler, [
   "/Q", "/DAppVersion=" + pkg.version, path.join(root, "installer", "TouhouNCM.iss")
 ], { stdio: "inherit", windowsHide: true });

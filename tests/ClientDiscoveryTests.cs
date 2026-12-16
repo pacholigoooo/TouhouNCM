@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Threading;
 
 internal static class ClientDiscoveryTests
 {
@@ -11,15 +13,39 @@ internal static class ClientDiscoveryTests
         Console.WriteLine("PASS " + message);
     }
 
+    static string[] Activate(string exe, params string[] args)
+    {
+        string marker = Path.Combine(Path.GetDirectoryName(exe), "activation.txt");
+        Launch.ActivateClient(exe, args);
+        if (!SpinWait.SpinUntil(() => File.Exists(marker), 5000))
+            throw new Exception("The shortcut did not reach the running client.");
+        string[] received = File.ReadAllLines(marker);
+        File.Delete(marker);
+        return received;
+    }
+
     static void Main(string[] args)
     {
+        // The local copy stands in for NetEase's single-instance activation.
+        string self = typeof(ClientDiscoveryTests).Assembly.Location;
+        if (Path.GetFileName(self) == "cloudmusic.exe")
+        {
+            File.WriteAllLines("activation.tmp", args);
+            File.Move("activation.tmp", "activation.txt");
+            return;
+        }
+
         // All fixtures are local to the supplied temporary directory; no registry
         // writes, installed-client launches, or changes to user settings.
         string root = Path.GetFullPath(args[0]);
         string validDir = Path.Combine(root, "网易云 custom path");
         Directory.CreateDirectory(validDir);
         string exe = Path.Combine(validDir, "cloudmusic.exe");
-        File.Copy(typeof(ClientDiscoveryTests).Assembly.Location, exe);
+        File.Copy(self, exe);
+        Check(Activate(exe).Length == 0, "a plain shortcut activates the tray client with empty arguments");
+        string song = Path.Combine(validDir, "东方 Music.flac");
+        Check(Activate(exe, "--remote-debugging-port=1234", song, "--remote-debugging-address", "127.0.0.1")
+            .SequenceEqual(new[] { song }), "activation forwards a song once and keeps the original debug endpoint");
         string missing = Path.Combine(root, "old location", "cloudmusic.exe");
         Check(ClientDiscovery.PathFromCommand("\"" + exe + "\" --single-instance") == exe, "quoted registry command with spaces");
         Check(ClientDiscovery.PathFromCommand(exe + ",0") == exe, "unquoted DisplayIcon suffix");

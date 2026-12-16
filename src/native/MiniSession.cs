@@ -41,7 +41,14 @@ internal sealed class MiniSession : ApplicationContext
     bool ticking, ended, exporting, exportRequested, rendererReady;
     bool updateDirty = true;
     bool memoryReclaimed, memoryReclaimDisabled;
-    DateTime memoryIdleSince, nextMemoryReclaim;
+    DateTime memoryIdleSince, nextMemoryReclaim, nextRuntimeCheck, nextRepair;
+    int repairDelay = 1;
+
+    // A PID alone can point to a helper from a previous build after an update.
+    static string ReadyEvent(int pid)
+    {
+        return HostGate + "." + pid + "." + typeof(MiniSession).Module.ModuleVersionId.ToString("N");
+    }
 
     internal static async Task Start(int pid)
     {
@@ -53,7 +60,7 @@ internal sealed class MiniSession : ApplicationContext
                 stopping = signal.WaitOne(0);
                 if (!stopping)
                 {
-                    try { using (EventWaitHandle.OpenExisting(HostGate + "." + pid)) return; }
+                    try { using (EventWaitHandle.OpenExisting(ReadyEvent(pid))) return; }
                     catch (WaitHandleCannotBeOpenedException) { signal.Set(); stopping = true; }
                 }
             }
@@ -72,7 +79,7 @@ internal sealed class MiniSession : ApplicationContext
                 try
                 {
                     using (var signal = EventWaitHandle.OpenExisting(StopEvent))
-                    using (EventWaitHandle.OpenExisting(HostGate + "." + pid))
+                    using (EventWaitHandle.OpenExisting(ReadyEvent(pid)))
                         if (!signal.WaitOne(0)) return;
                 }
                 catch (WaitHandleCannotBeOpenedException) { }
@@ -153,7 +160,7 @@ internal sealed class MiniSession : ApplicationContext
                 Application.EnableVisualStyles();
                 DesktopCaptionForm.RecoverNativeSurface(player);
                 using (var signal = new EventWaitHandle(false, EventResetMode.ManualReset, StopEvent))
-                using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, HostGate + "." + player.Id))
+                using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyEvent(player.Id)))
                 {
                     signal.Reset();
                     using (var session = new MiniSession(player, port, signal, updates)) Application.Run(session);
@@ -214,23 +221,29 @@ internal sealed class MiniSession : ApplicationContext
             if (miniWindow == IntPtr.Zero) ResetMini();
             if (lyricWindow == IntPtr.Zero) ResetCaption();
             await ReclaimIdleMemory();
+            if (ended) return;
+            if (!rendererReady && !exportRequested && DateTime.UtcNow < nextRepair) return;
             if (miniWindow == IntPtr.Zero && lyricWindow == IntPtr.Zero)
             {
                 timer.Interval = 700;
                 // The receive loop wakes export requests; HWND discovery and
                 // the one-shot idle reclaim share this sleeping cadence.
-                if (!exporting && !exportRequested && !updateDirty && rendererReady && connection != null && connection.IsOpen && !connection.NeedsRebind) return;
+                if (!exporting && !exportRequested && !updateDirty && rendererReady && connection != null &&
+                    connection.IsOpen && !connection.NeedsRebind && DateTime.UtcNow < nextRuntimeCheck) return;
             }
             exportRequested = false;
-            string updateSync = updateDirty || !rendererReady
+            bool checkRuntime = DateTime.UtcNow >= nextRuntimeCheck;
+            string updateSync = updateDirty || !rendererReady || checkRuntime
                 ? "a?.updates?.nativeSync?.(" + json.Serialize(updates.Snapshot) + ")||''" : "''";
             updateDirty = false;
             // Read only the visible surfaces. Keep failures separate so a bad
             // artwork or caption does not take the other surface down.
             string expression = "(()=>{const a=window.__pachiImmersive;" +
+                "if(!(" + Launch.RendererMatches + "))return '{\"ready\":false}';" +
                 "a?.characterExportReady?.(" + json.Serialize(exportSession) + ");" +
                 "const read=(name,key)=>{try{const value=a?.[name]?.(key);return {value,sampledAt:Date.now()}}catch(e){return {error:String(e)}}};" +
-                "return JSON.stringify({ready:!!a,updateCommand:" + updateSync + ",mini:" + (miniWindow == IntPtr.Zero ? "null" :
+                "const updateCommand=" + updateSync + ";" +
+                "return JSON.stringify({ready:true,updateCommand,updateTag:updateCommand?a.updates.getState().latest:'',mini:" + (miniWindow == IntPtr.Zero ? "null" :
                     "read('miniSnapshot'," + json.Serialize(artworkKey) + ")") +
                 ",caption:" + (lyricWindow == IntPtr.Zero ? "null" :
                 "read('desktopCaption'," + json.Serialize(captionState == null ? "" : captionState.key) + ")") +
@@ -247,7 +260,18 @@ internal sealed class MiniSession : ApplicationContext
 
             var data = json.Deserialize<SurfaceSnapshots>(snapshot);
             rendererReady = data.ready;
-            if (!String.IsNullOrEmpty(data.updateCommand)) updates.Command(data.updateCommand);
+            if (!rendererReady)
+            {
+                ResetMini();
+                if (repairDelay > 2) ResetCaption();
+                else WaitForCaption(lyricWindow);
+                await RepairRenderer();
+                return;
+            }
+            if (checkRuntime) nextRuntimeCheck = DateTime.UtcNow.AddSeconds(30);
+            repairDelay = 1;
+            nextRepair = DateTime.MinValue;
+            if (!String.IsNullOrEmpty(data.updateCommand)) updates.Command(data.updateCommand, data.updateTag);
             if (data.pngExport != null && !exporting) HandleCharacterRequest(data.pngExport);
             bool miniPlaying = false, captionPlaying = false;
             if (miniWindow != IntPtr.Zero)
@@ -281,6 +305,32 @@ internal sealed class MiniSession : ApplicationContext
             timer.Interval = 1000;
         }
         finally { ticking = false; }
+    }
+
+    async Task RepairRenderer()
+    {
+        // Navigation can drop the entire runtime. A surviving old panel can
+        // still return lyrics while lacking the native updater interface.
+        timer.Interval = 700;
+        updateDirty = true;
+        if (ended || stop.WaitOne(0) || exporting || DateTime.UtcNow < nextRepair) return;
+        nextRepair = DateTime.UtcNow.AddSeconds(repairDelay);
+        repairDelay = Math.Min(60, repairDelay * 2);
+        await exchange.WaitAsync();
+        try
+        {
+            if (ended || stop.WaitOne(0)) return;
+            var endpoint = await Launch.MainSocket(port);
+            if (endpoint == null || ended || stop.WaitOne(0)) return;
+            if (await Launch.SyncRenderer(endpoint, false) && !ended)
+            {
+                // Reconnect to the verified main page, which may be a new target.
+                DropConnection();
+                nextRepair = DateTime.MinValue;
+                timer.Interval = 100;
+            }
+        }
+        finally { exchange.Release(); }
     }
 
     bool MainWindowInBackground()
@@ -348,7 +398,7 @@ internal sealed class MiniSession : ApplicationContext
         if (ended || (payload != exportSession && payload != "ready" && payload != "context")) return;
         memoryIdleSince = DateTime.MinValue;
         if (payload == "context" || payload == "ready") updateDirty = true;
-        if (payload == "context") rendererReady = false;
+        if (payload == "context") { rendererReady = false; nextRepair = DateTime.MinValue; }
         exportRequested = true;
         Tick(null, EventArgs.Empty);
     }
@@ -677,6 +727,7 @@ internal sealed class MiniSession : ApplicationContext
     {
         public bool ready { get; set; }
         public string updateCommand { get; set; }
+        public string updateTag { get; set; }
         public SurfaceSnapshot mini { get; set; }
         public SurfaceSnapshot caption { get; set; }
         public PngExportRequest pngExport { get; set; }

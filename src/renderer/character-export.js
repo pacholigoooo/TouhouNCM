@@ -28,23 +28,26 @@
     const scale = Math.min(980 / portrait.naturalWidth, 1320 / portrait.naturalHeight, 1.6) * (placement.scale || 1);
     const width = portrait.naturalWidth * scale, height = portrait.naturalHeight * scale;
     const layer = host.document.createElement("canvas");
-    layer.width = portrait.naturalWidth; layer.height = portrait.naturalHeight;
-    const picture = layer.getContext("2d");
-    picture.drawImage(portrait, 0, 0);
-    if (art.framing !== "full-body") {
-      picture.globalCompositeOperation = "destination-in";
-      for (const end of [[layer.width, 0], [0, layer.height]]) {
-        const edge = picture.createLinearGradient(0, 0, ...end);
-        edge.addColorStop(0, "#0000"); edge.addColorStop(.06, "#000");
-        edge.addColorStop(.94, "#000"); edge.addColorStop(1, "#0000");
-        picture.fillStyle = edge; picture.fillRect(0, 0, layer.width, layer.height);
+    try {
+      layer.width = portrait.naturalWidth; layer.height = portrait.naturalHeight;
+      const picture = layer.getContext("2d");
+      picture.drawImage(portrait, 0, 0);
+      if (art.framing !== "full-body") {
+        picture.globalCompositeOperation = "destination-in";
+        for (const end of [[layer.width, 0], [0, layer.height]]) {
+          const edge = picture.createLinearGradient(0, 0, ...end);
+          edge.addColorStop(0, "#0000"); edge.addColorStop(.06, "#000");
+          edge.addColorStop(.94, "#000"); edge.addColorStop(1, "#0000");
+          picture.fillStyle = edge; picture.fillRect(0, 0, layer.width, layer.height);
+        }
       }
+      ctx.save(); ctx.globalAlpha = .4; ctx.filter = "blur(2px)";
+      ctx.drawImage(layer, WIDTH - width + 80 + (placement.x || 0), HEIGHT - height + 50 + (placement.y || 0), width, height);
+      ctx.restore();
+    } finally {
+      layer.width = layer.height = 0;
+      portrait.src = "";
     }
-    ctx.save(); ctx.globalAlpha = .4; ctx.filter = "blur(2px)";
-    ctx.drawImage(layer, WIDTH - width + 80 + (placement.x || 0), HEIGHT - height + 50 + (placement.y || 0), width, height);
-    ctx.restore();
-    layer.width = layer.height = 0;
-    portrait.src = "";
     const veil = ctx.createLinearGradient(0, 0, WIDTH, 0);
     veil.addColorStop(0, color.background + "8c");
     veil.addColorStop(.5, color.background + "45");
@@ -101,9 +104,15 @@
 
   async function create(result, profiles) {
     if (!result?.ranking?.length) throw new Error("先完成角色测试，再导出结果图片。");
+    const canvas = host.document.createElement("canvas");
+    canvas.width = WIDTH; canvas.height = HEIGHT;
+    try { return await renderCard(canvas, result, profiles); }
+    finally { canvas.width = canvas.height = 0; }
+  }
+
+  async function renderCard(canvas, result, profiles) {
     const winner = result.ranking[0].character;
     const color = host.NcmCharacterPalettes[winner], art = host.NcmCharacterArt[winner];
-    const canvas = host.document.createElement("canvas"); canvas.width = WIDTH; canvas.height = HEIGHT;
     const ctx = canvas.getContext("2d"), left = 80, right = 1000, width = right - left, textWidth = width;
     await background(ctx, art, color);
     ctx.textBaseline = "top";
@@ -177,7 +186,6 @@
     const date = new Date(result.createdAt || Date.now());
     ctx.textAlign = "right"; write(date.toLocaleDateString("zh-CN"), right, HEIGHT - 59, 18, color.muted); ctx.textAlign = "left";
     const dataUrl = canvas.toDataURL("image/png");
-    canvas.width = canvas.height = 0;
     return { dataUrl, width: WIDTH, height: HEIGHT, fileName: fileName(winner) };
   }
 

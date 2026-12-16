@@ -5,12 +5,15 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/renderer', 'runtime-entry.js'), "utf8");
 
+const release = require("../package.json").version;
 function fixture(failure, initialDetail = "closed") {
   const active = new Set(["bridge"]);
   const errors = [];
   const navigation = [];
   let changeDetail;
   const listeners = new Map();
+  const timers = new Map();
+  let timerId = 0, lyricAttempts = 0;
   const rules = ["html { color: red; }", "body { margin: 0; }"];
   let ruleEdits = 0;
   const sheet = {
@@ -27,6 +30,7 @@ function fixture(failure, initialDetail = "closed") {
     return () => active.delete(name);
   };
   const ui = {
+    host: { isConnected: true },
     destroy: mount("view"),
     open(animate) { navigation.push(["open", animate]); },
     close() { navigation.push(["close"]); },
@@ -46,6 +50,8 @@ function fixture(failure, initialDetail = "closed") {
     NCMImmersiveBridge: bridge,
     NcmImmersiveView: { mount() { return ui; } },
     createTouhouOriginClient() { return { dispose: mount("origins") }; },
+    setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
     addEventListener(name, callback) { listeners.set(name, callback); },
     removeEventListener(name) { listeners.delete(name); }
   };
@@ -65,7 +71,7 @@ function fixture(failure, initialDetail = "closed") {
     },
     createGlassArtwork() { return { destroy: mount("glass") }; },
     createSimplifyControls() { return { sync() {}, destroy: mount("simplify") }; },
-    mountUpdateSettings() { return { destroy: mount("updates") }; },
+    mountUpdateSettings() { return { destroy: mount("updates"), isConnected: true, nativeSync() {}, getState: () => ({ version: release }) }; },
     mountSettingsEntry() { return { sync() {}, destroy: mount("settings-entry") }; },
     mountTouhouThemes() { return { destroy: mount("touhou-themes") }; },
     mountOriginCard() { return { destroy: mount("origin-card") }; },
@@ -73,11 +79,14 @@ function fixture(failure, initialDetail = "closed") {
     mountDesktopLyricSettings() { return mount("caption-settings"); },
     mountDesktopLyricMenu() { return mount("caption-menu"); },
     watchDesktopLyrics() {
+      if (failure === "lyric-delay" && lyricAttempts++ === 0) throw Error("native channel pending");
       const release = mount("lyrics");
-      return () => {
+      const stop = () => {
         release();
         if (failure === "restore") throw Error("native restore failed");
       };
+      stop.caption = () => "active";
+      return stop;
     },
     setMinibarPalette() {},
     makeMiniSnapshot() { return () => ""; }
@@ -85,7 +94,8 @@ function fixture(failure, initialDetail = "closed") {
   vm.createContext(context);
   vm.runInContext(source, context);
   return {
-    start: () => context.mountImmersiveRuntime("test", "", "", {version:"1.0.0"}),
+    start: () => context.mountImmersiveRuntime("test", "", "", {version:release}),
+    ui, timers,
     navigation, changeDetail: state => changeDetail(state),
     window, active, listeners, errors,
     document: context.document, rules, get ruleEdits() { return ruleEdits; }
@@ -98,6 +108,22 @@ loaded.window.__pachiNcmImmersiveNativeWake = payload => wakes.push(payload);
 assert.equal(loaded.start(), "ready");
 assert.deepEqual(wakes, ["ready"]);
 const runtime = loaded.window.__pachiImmersive;
+assert.equal(runtime.isCurrent(release, "test"), true);
+assert.equal(runtime.isCurrent("1.1.2", "test"), false);
+assert.equal(runtime.isCurrent(release, "previous"), false);
+const updates = runtime.updates;
+runtime.updates = { isConnected: true, getState: () => ({ version: "1.1.2" }) };
+assert.equal(runtime.isCurrent(release, "test"), false, "a check-only panel has no native download interface");
+runtime.updates.nativeSync = () => {};
+assert.equal(runtime.isCurrent(release, "test"), false, "checker version must match the launcher too");
+runtime.updates = updates;
+updates.isConnected = false;
+assert.equal(runtime.isCurrent(release, "test"), false, "an unmounted update section must be rebuilt");
+updates.isConnected = true;
+loaded.ui.host.isConnected = false;
+assert.equal(runtime.isCurrent(release, "test"), false);
+loaded.ui.host.isConnected = true;
+console.log("PASS mismatched releases, stale builds, disconnected views and old update panels require a remount");
 assert.equal(runtime.reclaimNativeStyleCache(), false);
 assert.equal(loaded.ruleEdits, 0);
 loaded.document.hidden = true;
@@ -117,6 +143,22 @@ assert.equal(loaded.listeners.size, 0);
 assert.equal(loaded.window.__pachiImmersive, undefined);
 console.log("PASS runtime teardown is complete and repeatable");
 console.log("PASS native style cache reclaim preserves rules and runs only while hidden");
+
+const delayed = fixture("lyric-delay");
+assert.equal(delayed.start(), "ready");
+const active = delayed.window.__pachiImmersive;
+assert.equal(active.isCurrent(release, "test"), true);
+assert.equal(active.desktopCaption(), "null");
+assert.equal(delayed.timers.size, 1);
+delayed.timers.values().next().value();
+assert.equal(active.desktopCaption(), "active");
+active.destroy();
+assert.equal(delayed.active.size, 0);
+const closed = fixture("lyric-delay");
+closed.start();
+closed.window.__pachiImmersive.destroy();
+assert.equal(closed.timers.size, 0);
+console.log("PASS a delayed desktop channel leaves the main view running and cancels its retry on exit");
 
 const player = fixture(undefined, "opened");
 player.start();

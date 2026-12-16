@@ -29,6 +29,7 @@ internal sealed class ReleaseUpdater : IDisposable
     CancellationTokenSource active;
     Prepared ready;
     bool retry, disposed, preferMirror;
+    Version requestedVersion;
     string phase, latest = "";
     internal event Action Changed;
 
@@ -73,7 +74,7 @@ internal sealed class ReleaseUpdater : IDisposable
 
     internal object Snapshot { get { return new { phase, latest }; } }
 
-    internal void Command(string command)
+    internal void Command(string command, string tag)
     {
         if (disposed || phase == "portable") return;
         if (command == "cancel")
@@ -85,6 +86,10 @@ internal sealed class ReleaseUpdater : IDisposable
         }
         else if (command == "download" || command == "download-mirror")
         {
+            Version requested;
+            if (!Tag.IsMatch(tag ?? "") || !Version.TryParse(tag.Substring(1), out requested) || requested <= installed)
+                return;
+            requestedVersion = requested;
             preferMirror = command == "download-mirror";
             if (active == null) Prepare();
             else if (active.IsCancellationRequested) retry = true;
@@ -95,6 +100,7 @@ internal sealed class ReleaseUpdater : IDisposable
     {
         var operation = new CancellationTokenSource();
         bool mirrorFirst = preferMirror;
+        Version minimum = requestedVersion;
         active = operation;
         Discard();
         SetState("downloading", "");
@@ -102,7 +108,7 @@ internal sealed class ReleaseUpdater : IDisposable
         {
             var result = await Task.Run(async delegate {
                 using (var http = OpenClient(installed))
-                    return await Stage(http, installed, cache, operation.Token, mirrorFirst).ConfigureAwait(false);
+                    return await Stage(http, installed, cache, operation.Token, mirrorFirst, minimum).ConfigureAwait(false);
             });
             if (!disposed && !operation.IsCancellationRequested)
             {
@@ -198,10 +204,16 @@ internal sealed class ReleaseUpdater : IDisposable
             error is OperationCanceledException || error is ObjectDisposedException || error is WebException;
     }
 
-    internal static async Task<Prepared> Stage(HttpClient http, Version current, string directory, CancellationToken token, bool mirrorFirst = false)
+    internal static async Task<Prepared> Stage(HttpClient http, Version current, string directory, CancellationToken token,
+        bool mirrorFirst = false, Version minimum = null)
     {
         Release release = null;
-        try { release = await ReadRelease(http, mirrorFirst, current, token).ConfigureAwait(false); }
+        try
+        {
+            release = await ReadRelease(http, mirrorFirst, current, token).ConfigureAwait(false);
+            // A mirror can lag behind the release already seen in the player.
+            if (minimum != null && release.Version < minimum) { release = null; mirrorFirst = !mirrorFirst; }
+        }
         catch (Exception error)
         {
             token.ThrowIfCancellationRequested();
@@ -209,6 +221,8 @@ internal sealed class ReleaseUpdater : IDisposable
             mirrorFirst = !mirrorFirst;
         }
         if (release == null) release = await ReadRelease(http, mirrorFirst, current, token).ConfigureAwait(false);
+        if (minimum != null && release.Version < minimum)
+            throw new InvalidDataException("更新源暂未同步到所选版本。");
         if (release.Version <= current) return null;
         Directory.CreateDirectory(directory);
         try { return await Download(http, directory, release, mirrorFirst, token).ConfigureAwait(false); }
@@ -327,7 +341,8 @@ internal sealed class ReleaseUpdater : IDisposable
         if (phase == "portable" || !Directory.Exists(cache)) return;
         try
         {
-            foreach (string file in Directory.EnumerateFiles(cache, "setup-*.exe")) DeleteFile(file);
+            foreach (string file in Directory.EnumerateFiles(cache, "setup-*.exe"))
+                if (Regex.IsMatch(Path.GetFileName(file), @"^setup-[0-9a-f]{32}\.exe\z")) DeleteFile(file);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

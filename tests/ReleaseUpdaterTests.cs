@@ -19,7 +19,7 @@ static class ReleaseUpdaterTests
         internal byte[] installer = File.ReadAllBytes(Assembly.GetExecutingAssembly().Location);
         internal string tag = "v2.0.1", location = "https://release-assets.githubusercontent.com/test";
         internal int lengthAdjustment, downloads;
-        internal bool githubOffline, failAsset, rejectMirror, redirectMirror;
+        internal bool githubOffline, failAsset, rejectMirror, redirectMirror, staleMirror;
         internal readonly List<string> requests = new List<string>();
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -30,7 +30,9 @@ static class ReleaseUpdaterTests
             string url = request.RequestUri.AbsoluteUri;
             requests.Add(url);
             var response = new HttpResponseMessage(HttpStatusCode.OK);
-            if (githubOffline && url == ReleaseUpdater.Latest || failAsset && url == download)
+            if (staleMirror && url == ReleaseUpdater.Mirror + "latest.json")
+                response.Content = new StringContent(new JavaScriptSerializer().Serialize(new { tag_name = "v2.0.0", html_url = root + "tag/v2.0.0" }));
+            else if (githubOffline && url == ReleaseUpdater.Latest || failAsset && url == download)
                 response.StatusCode = HttpStatusCode.ServiceUnavailable;
             else if (url == ReleaseUpdater.Latest || url == ReleaseUpdater.Mirror + "latest.json")
                 response.Content = new StringContent(new JavaScriptSerializer().Serialize(new { tag_name = tag, html_url = root + "tag/" + tag,
@@ -88,6 +90,18 @@ static class ReleaseUpdaterTests
             }
             Require(Directory.GetFiles(cache).Length == 0, "A cancelled install should release the file.");
             string mirrorAsset = ReleaseUpdater.Mirror + "v2.0.1/TouhouNCM-2.0.1-Setup-x64.exe";
+            github.staleMirror = true;
+            github.requests.Clear();
+            using (var prepared = await ReleaseUpdater.Stage(http, old, cache, CancellationToken.None, true, new Version(2, 0, 1)))
+                Require(prepared != null && prepared.Tag == "v2.0.1" && github.requests[1] == ReleaseUpdater.Latest,
+                    "A stale mirror must fall back to the release advertised in the player.");
+            github.staleMirror = false;
+            try {
+                using (await ReleaseUpdater.Stage(http, old, cache, CancellationToken.None, false, new Version(2, 0, 2))) { }
+                throw new Exception("Accepted an older release than the one requested.");
+            }
+            catch (InvalidDataException) { }
+            Require(Directory.GetFiles(cache).Length == 0, "Stale release left an unexpected file in the cache.");
             github.requests.Clear();
             github.failAsset = true;
             using (await ReleaseUpdater.Stage(http, old, cache, CancellationToken.None)) { }

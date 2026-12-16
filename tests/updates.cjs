@@ -40,6 +40,15 @@ const response = (tag, url = "https://github.com/pacholigoooo/TouhouNCM/releases
   assert.equal(offline.updates.getState().source, "mirror");
   assert.deepEqual(addresses, ["https://api.github.com/repos/pacholigoooo/TouhouNCM/releases/latest", mirror]);
   offline.updates.destroy();
+  const saved = { "touhouncm.updates.attempt": String(Date.now()) };
+  const down = fixture(async () => { throw Error("offline"); }, saved);
+  await down.updates.check();
+  assert.equal(down.updates.getState().status, "error");
+  down.updates.destroy();
+  const restarted = fixture(async () => response("v1.2.4"), saved);
+  assert.equal([...restarted.timers.values()][0].ms, 8000);
+  restarted.updates.destroy();
+  console.log("PASS an offline check retries promptly on the next start");
   console.log("PASS update comparison, request sharing, release URLs, disable and teardown");
 
   // Exercise the actual click handler: CEF must receive a native browser call,

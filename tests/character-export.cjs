@@ -14,13 +14,33 @@ function fixture(wake) {
   };
   vm.runInNewContext(source, { window, Date: { now: () => now } });
   return {
-    api: window.NcmCharacterExport, timers,
+    api: window.NcmCharacterExport, timers, window,
     advance(ms) { now += ms; for (const callback of timers.values()) callback(); }
   };
 }
 const image = { dataUrl: "data:image/png;base64,iVBORw==", fileName: "TouhouNCM-test.png" };
 
 (async () => {
+  const failed = fixture();
+  const canvases = [];
+  const context = { fillRect() {}, createRadialGradient() { return { addColorStop() {} }; },
+    drawImage() { throw new Error("portrait draw failed"); } };
+  failed.window.document = { createElement() {
+    const canvas = { getContext: () => context };
+    canvases.push(canvas);
+    return canvas;
+  } };
+  failed.window.NcmCharacterArt = { test: { dataUrl: "portrait" } };
+  failed.window.NcmCharacterPalettes = { test: {} };
+  failed.window.Image = class {
+    constructor() { this.naturalWidth = 640; this.naturalHeight = 960; }
+    set src(value) { if (value) this.onload(); }
+  };
+  await assert.rejects(failed.api.create({ ranking: [{ character: "test" }] }, {}), /portrait draw failed/);
+  assert.equal(canvases.length, 2);
+  assert.ok(canvases.every(canvas => canvas.width === 0 && canvas.height === 0));
+  console.log("PASS an interrupted portrait draw releases both canvases");
+
   const events = [];
   const dormant = fixture(session => events.push(session));
   dormant.api.nativeReady("session-a");

@@ -81,11 +81,7 @@ function mountDesktopLyricSettings(getPreferences) {
   function onStorage(event) {
     if (event.key === null || [...Object.keys(settings), "captionBackground"].some(name => event.key === "ncm-immersive." + name)) sync();
   }
-  window.addEventListener("storage", onStorage);
-  window.addEventListener("ncm-caption-preference-change", sync);
-  find(document.getElementById("root"));
-  observer.observe(document.getElementById("root"), { childList: true, subtree: true });
-  return () => {
+  function dispose() {
     observer.disconnect();
     panel.removeEventListener("input", change);
     resetButton.removeEventListener("click", reset);
@@ -93,5 +89,16 @@ function mountDesktopLyricSettings(getPreferences) {
     window.removeEventListener("ncm-caption-preference-change", sync);
     clearNative();
     panel.remove();
-  };
+  }
+  try {
+    const root = document.getElementById("root");
+    find(root);
+    observer.observe(root, { childList: true, subtree: true });
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("ncm-caption-preference-change", sync);
+    return dispose;
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }

@@ -29,6 +29,23 @@ internal static class Launch
         "Pachi", "NcmImmersive", "session.txt");
     static readonly string ClientPathFile = Path.Combine(Path.GetDirectoryName(StatePath), "client-path.txt");
 
+    // Read the identity from this executable, independently of the renderer
+    // left in the player by an earlier launch.
+    internal static readonly string RendererMatches = RendererIdentityCheck();
+    static string RendererIdentityCheck()
+    {
+        var assembly = typeof(Launch).Assembly;
+        foreach (AssemblyMetadataAttribute item in assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false))
+            if (item.Key == "RendererBuild")
+                return "a?.isCurrent?.(" + Json.Serialize(assembly.GetName().Version.ToString(3)) + "," +
+                    Json.Serialize(item.Value) + ")===true";
+        return "false";
+    }
+
+    static readonly string Probe = "(()=>{if(location.href.split(/[?#]/)[0]!=='" + MainPage +
+        "'||!document.body||!document.getElementById('root')||!document.querySelector('footer'))return 'pending';" +
+        "const a=window.__pachiImmersive;return " + RendererMatches + "?'ready':'load'})()";
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -89,7 +106,14 @@ internal static class Launch
 
     static async Task Run(string[] args, bool remove)
     {
-        if (remove) await MiniSession.Stop();
+        if (remove)
+        {
+            await MiniSession.Stop();
+            // Uninstall and repair still work after NetEase has been removed.
+            var running = Process.GetProcessesByName("cloudmusic");
+            foreach (var process in running) process.Dispose();
+            if (running.Length == 0) { ClearSession(); return; }
+        }
         bool attach = args.Length == 3 && args[0] == "--attach";
         string clientPath = FindClientPath(!remove && !attach);
         int port = 0;
@@ -113,6 +137,7 @@ internal static class Launch
                 // Only the current user's main process at the original executable path is eligible.
                 if (player == null)
                 {
+                    bool nativeRunning = false;
                     var candidates = Process.GetProcessesByName("cloudmusic");
                     try
                     {
@@ -123,14 +148,19 @@ internal static class Launch
                             if (found == null) continue;
                             if (actualPort != 0) { player = found; port = actualPort; break; }
                             found.Dispose();
-                            if (!remove)
-                                throw new InvalidOperationException("网易云当前由原始入口启动。请从托盘菜单退出，再使用现有的沉浸听歌入口，新版会直接接管播放详情。");
+                            nativeRunning = true;
                         }
                     }
                     finally { foreach (var candidate in candidates) candidate.Dispose(); }
+                    if (nativeRunning && player == null && !remove)
+                    {
+                        ActivateClient(clientPath, args);
+                        throw new InvalidOperationException("网易云当前由原版入口启动。要使用沉浸听歌，请先从系统托盘退出网易云，再打开“网易云音乐 · 沉浸听歌”。");
+                    }
                 }
             }
-            if (player == null)
+            bool coldStart = player == null;
+            if (coldStart)
             {
                 if (remove) { ClearSession(); return; }
                 var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -142,11 +172,7 @@ internal static class Launch
                     port + (forwarded.Length == 0 ? "" : " " + forwarded));
             }
             else if (!remove && !attach)
-            {
-                string forwarded = ForwardedArguments(args);
-                // Preserve native shortcut arguments/deep links on a repeated launch as well.
-                if (forwarded.Length != 0) using (var activation = StartClient(clientPath, forwarded)) { }
-            }
+                ActivateClient(clientPath, args);
             if (remove) DesktopCaptionForm.RecoverNativeSurface(player);
 
             if (!remove)
@@ -155,9 +181,6 @@ internal static class Launch
                 File.WriteAllLines(StatePath, new[] {player.Id.ToString(), port.ToString(), player.StartTime.ToUniversalTime().Ticks.ToString()});
             }
             var deadline = DateTime.UtcNow.AddSeconds(remove ? 4 : 45);
-            var source = remove
-                ? "(()=>{const s=window.__pachiImmersive;if(s)s.destroy();return 'removed';})()"
-                : EmbeddedScript();
             while (DateTime.UtcNow < deadline)
             {
                 if (player.HasExited) break;
@@ -166,12 +189,11 @@ internal static class Launch
                     Uri endpoint = await MainSocket(port);
                     if (endpoint != null)
                     {
-                        string status = await Evaluate(endpoint, source);
-                        if (status == "ready" || status == "removed")
+                        if (await SyncRenderer(endpoint, remove))
                         {
                             if (remove) ClearSession();
                             else await MiniSession.Start(player.Id);
-                            if (!remove && !attach)
+                            if (coldStart)
                             {
                                 player.Refresh();
                                 IntPtr window = player.MainWindowHandle;
@@ -300,6 +322,13 @@ internal static class Launch
         });
     }
 
+    internal static void ActivateClient(string clientPath, string[] args)
+    {
+        // A tray window has no Process.MainWindowHandle. Let NetEase restore its
+        // existing instance even when the shortcut carries no song or deep link.
+        using (StartClient(clientPath, ForwardedArguments(args))) { }
+    }
+
     static string ForwardedArguments(string[] args)
     {
         var forwarded = new List<string>();
@@ -359,14 +388,25 @@ internal static class Launch
         return null;
     }
 
-    static async Task<string> Evaluate(Uri endpoint, string script)
+    internal static async Task<bool> SyncRenderer(Uri endpoint, bool remove)
     {
         using (var timeout = new CancellationTokenSource(6000))
         using (var socket = new ClientWebSocket())
         {
             socket.Options.Proxy = null;
             await socket.ConnectAsync(endpoint, timeout.Token);
-            return await Evaluate(socket, script, 1, timeout.Token);
+            if (remove)
+                return await Evaluate(socket, "(()=>{window.__pachiImmersive?.destroy?.();return 'removed'})()", 1, timeout.Token) == "removed";
+
+            // Repeated launches usually need only this small probe. Read the
+            // embedded script on demand and verify the resulting live runtime.
+            string state = await Evaluate(socket, Probe, 1, timeout.Token);
+            if (state != "load") return state == "ready";
+            if (await Evaluate(socket, EmbeddedScript(), 2, timeout.Token) != "ready") return false;
+            string verified = await Evaluate(socket, Probe, 3, timeout.Token);
+            if (verified == "load")
+                throw new InvalidOperationException("TouhouNCM 面板与启动器版本不一致，请从托盘退出网易云后重新打开沉浸听歌。");
+            return verified == "ready";
         }
     }
 

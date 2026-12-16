@@ -10,6 +10,7 @@ const root = path.resolve(__dirname, "..");
 const renderer = path.join(root, "src/renderer");
 const read = name => fs.readFileSync(path.join(renderer, name), "utf8");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(pkg.version)) throw new Error("请使用正式三段版本号。");
 const config = { version: pkg.version, repository: "pacholigoooo/TouhouNCM" };
 const clientApi = read("client-api.js"), updates = read("updates.js");
 const bridge = read("bridge.js"), view = read("view.js"), dialogs = read("dialogs.js");
@@ -47,11 +48,12 @@ const entry = read("runtime-entry.js");
 const nativeCSS = [...["theme.css", "chrome.css", "pages.css", "panels.css"].map(read), themeCss].join("\n");
 const version = crypto.createHash("sha256").update(JSON.stringify(config)).update(clientApi).update(updates).update(bridge).update(view).update(css).update(dialogs).update(minibar).update(desktopLyrics).update(captionSettings).update(captionMenu).update(simplify).update(headerEntry).update(touhouThemes).update(originClient).update(touhouNames).update(originDiscovery).update(characterProfiles).update(characterPalettes).update(characterAffinities).update(characterMusic).update(characterArt).update(characterExport).update(characterQuiz).update(originCard).update(nativeCSS).update(entry).digest("hex").slice(0, 16);
 const code = `(() => {
+  if (location.href.split(/[?#]/)[0] !== "orpheus://orpheus/pub/app.html") return "pending";
   if (!document.body || !document.getElementById("root") || !document.querySelector("footer")) return "pending";
   const previous=window.__pachiImmersive;
-  if (previous && previous.version===${JSON.stringify(version)}) return "ready";
+  if (previous?.isCurrent?.(${JSON.stringify(pkg.version)}, ${JSON.stringify(version)})) return "ready";
   const legacyClock = previous && window.NCMImmersiveBridge && window.NCMImmersiveBridge.clockSource!=="native-minibar";
-  if (previous) previous.destroy();
+  previous?.destroy?.();
   ${clientApi}
   if (legacyClock || window.NcmClientApi.needsMenuReload()) {
     setTimeout(()=>location.reload(),0);
@@ -97,7 +99,8 @@ try {
     "using System.Reflection;",
     '[assembly: AssemblyProduct("TouhouNCM")]',
     `[assembly: AssemblyVersion("${fileVersion}")]`,
-    `[assembly: AssemblyInformationalVersion("${pkg.version}")]`
+    `[assembly: AssemblyInformationalVersion("${pkg.version}")]`,
+    `[assembly: AssemblyMetadata("RendererBuild", "${version}")]`
   ].join("\n"));
   const compiler = path.join(process.env.WINDIR, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
   const args = ["/nologo","/codepage:65001","/target:winexe","/optimize+","/platform:x86",

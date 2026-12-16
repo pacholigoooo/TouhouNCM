@@ -3,6 +3,7 @@
   const INTERVAL = 12 * 60 * 60 * 1000;
   const PREFIX = "touhouncm.updates.";
   const MIRROR = "https://www.touhou-life.top/updates/touhouncm/latest.json";
+  const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
   function compareVersions(left, right) {
     const parse = value => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(value));
@@ -16,9 +17,8 @@
   }
 
   function create(config, changed) {
-    const storage = host.localStorage;
-    const read = key => { try { return storage.getItem(PREFIX + key); } catch (_) { return null; } };
-    const write = (key, value) => { try { storage.setItem(PREFIX + key, String(value)); } catch (_) {} };
+    const read = key => { try { return host.localStorage.getItem(PREFIX + key); } catch (_) { return null; } };
+    const write = (key, value) => { try { host.localStorage.setItem(PREFIX + key, String(value)); } catch (_) {} };
     let automatic = read("automatic") !== "off";
     let state = { status: "idle", version: config.version, automatic };
     let timer = null, controller = null, request = null, disposed = false;
@@ -46,7 +46,7 @@
         if (response.status === 404) return null;
         if (!response.ok) throw new Error("HTTP " + response.status);
         const release = await response.json();
-        if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(release.tag_name) ||
+        if (!RELEASE_TAG.test(release.tag_name) ||
             release.draft || release.prerelease || release.html_url !== releaseUrl(release.tag_name)) {
           throw new Error("发布信息无效");
         }
@@ -58,7 +58,6 @@
     }
     async function fetchRelease() {
       publish({ status: "checking", message: "正在检查更新…" });
-      write("attempt", Date.now());
       let missing = 0;
       for (const address of [github, MIRROR]) {
         if (disposed) return;
@@ -68,14 +67,19 @@
           if (!release) { missing++; continue; }
           const tag = release.tag_name, url = release.html_url, source = address === MIRROR ? "mirror" : "github";
           const newer = compareVersions(tag, config.version) > 0;
+          write("attempt", Date.now());
           write("release", JSON.stringify({ tag, url, source }));
           publish({ status: newer ? "available" : "current", latest: tag, url, source,
             message: newer ? "新版 " + tag + " 已发布" : "已是最新版本" });
           return;
         } catch (_) { if (disposed) return; }
       }
-      if (missing === 2) publish({ status: "unpublished", message: "发布页准备中", url: "", latest: "" });
-      else publish({ status: "error", message: "更新源暂时无法访问，可重试或前往百度网盘。" });
+      // An interrupted check must not suppress the next startup check for 12 hours.
+      write("attempt", 0);
+      if (missing === 2) {
+        write("release", "");
+        publish({ status: "unpublished", message: "发布页准备中", url: "", latest: "" });
+      } else publish({ status: "error", message: "更新源暂时无法访问，可重试或前往百度网盘。" });
     }
     function check() {
       if (disposed) return Promise.resolve();
@@ -92,7 +96,7 @@
     }
     try {
       const cached = JSON.parse(read("release"));
-      if (cached && cached.url === releaseUrl(cached.tag) && compareVersions(cached.tag, config.version) > 0) {
+      if (cached && RELEASE_TAG.test(cached.tag) && cached.url === releaseUrl(cached.tag) && compareVersions(cached.tag, config.version) > 0) {
         state = Object.assign(state, { status: "available", latest: cached.tag, url: cached.url,
           source: cached.source === "mirror" ? "mirror" : "github", message: "新版 " + cached.tag + " 已发布" });
       }
@@ -131,7 +135,7 @@ function mountUpdateSettings(ui, config) {
     const downloading = native?.phase === "downloading" || command === "download";
     if (state.status === "checking") attempted = "";
     if (available && state.automatic && native && native.phase !== "portable" && !command && !downloading &&
-        (!ready || native.latest !== state.latest) && attempted !== state.latest) {
+        (!ready || window.NcmUpdates.compareVersions(native.latest, state.latest) < 0) && attempted !== state.latest) {
       attempted = state.latest;
       queue("download");
     }
@@ -203,7 +207,7 @@ function mountUpdateSettings(ui, config) {
   link.addEventListener("click", openRelease);
   netdisk.addEventListener("click", openNetdisk);
   render(checker.getState());
-  return { check, nativeSync, getState: checker.getState, destroy() {
+  return { check, nativeSync, getState: checker.getState, get isConnected() { return !disposed && section.isConnected; }, destroy() {
     disposed = true;
     checker.destroy(); button.removeEventListener("click", check); auto.removeEventListener("change", toggle);
     install.removeEventListener("click", download);

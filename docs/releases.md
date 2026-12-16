@@ -2,8 +2,8 @@
 
 1. 修改 `package.json` 中的版本号，采用 `主版本.次版本.修订号`。
 2. 运行 `npm test`、`npm run check`，再用 `npm run build` 构建本地完整程序。
-3. 在适用版本的网易云中核对播放、切歌、桌面歌词、迷你窗口、主题和 PNG 导出。
-4. 审核随包素材的使用条件，安装 Inno Setup 6.5+，运行 `npm run build:installer` 生成 EXE 安装程序。核对安装、快捷方式和卸载入口。
+3. 在适用版本的网易云中核对播放、切歌、桌面歌词、迷你窗口、主题和 PNG 导出。将「关闭主面板」设为「最小化到系统托盘」，关闭主窗口后再打开「沉浸听歌」，核对主进程 PID、播放进度和辅助进程数量，并恢复原来的关闭设置。
+4. 审核随包素材的使用条件，安装 Inno Setup 6.5+，运行 `npm run build:installer` 重新编译程序并制作安装包。核对安装、快捷方式和卸载入口。覆盖安装后，从原快捷方式启动，对照 Windows 安装记录和「听歌设置 → TouhouNCM 更新」中的当前版本，并核对自动更新及百度网盘入口。
 5. 创建同名 Git tag，例如 `v1.0.1`，在 GitHub Releases 发布对应版本与更新说明。
 
 自动更新读取本仓库最新的正式 Release。标签格式为 `v主.次.修订`，安装包命名为 `TouhouNCM-主.次.修订-Setup-x64.exe`，Windows 产品名为 `TouhouNCM`。将完整安装包附到草稿后发布。测试版在 GitHub 勾选 Pre-release。

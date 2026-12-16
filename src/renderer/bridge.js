@@ -87,6 +87,12 @@
     function finite(value) { return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)); }
     function seconds(value) { return finite(value) && Number(value) >= 0 ? Number(value) * 1000 : null; }
     function first(values) { return values.map(str).find(Boolean) || ''; }
+    function artistNames(artists) {
+      if (!Array.isArray(artists)) return [];
+      return artists.map(function (artist) {
+        return str(typeof artist === 'string' ? artist : artist && artist.name);
+      }).filter(Boolean);
+    }
 
     function report(error) {
       lastError = str(error && error.message || error);
@@ -141,7 +147,7 @@
       return {
         id: id,
         title: title,
-        artists: Array.isArray(artists) ? artists.map(function (artist) { return str(typeof artist === 'string' ? artist : artist.name); }).filter(Boolean) : [],
+        artists: artistNames(artists),
         album: first([value.resourceAlbumName, album.name]),
         coverUrl: first([value.resourceCoverUrl, album.picUrl, track.coverUrl]),
         durationMs: seconds(value.resourceDuration),
@@ -463,10 +469,11 @@
 
     function recentHistory(options) {
       return new Promise(function (resolve, reject) {
-        var signal = options && options.signal, settled = false;
+        var signal = options && options.signal, settled = false, timeout = null;
         function finish(error, value) {
           if (settled) return;
           settled = true;
+          if (timeout !== null) host.clearTimeout(timeout);
           searchWaiters.delete(cancel);
           if (signal) signal.removeEventListener('abort', cancel);
           if (error) reject(error instanceof Error ? error : new Error(str(error && (error.message || error.msg) || error) || '最近播放记录读取失败'));
@@ -480,19 +487,20 @@
           if (!nativeHistory) nativeHistory = nativeMethod('/api/play-record/song/list', '最近播放记录');
           searchWaiters.add(cancel);
           if (signal) signal.addEventListener('abort', cancel, { once: true });
+          timeout = host.setTimeout(function () { finish(new Error('最近播放记录读取超时，请重试')); }, 20000);
           // module15.Ke is the read-only endpoint/parser used by the native
           // recent-play page (chunk157). The UID stays inside that parser.
           Promise.resolve(nativeHistory({ limit: 50, offset: 0 }, (store.getState().host || {}).uid)).then(function (rows) {
             if (settled || disposed) return;
             if (!Array.isArray(rows)) throw new Error('最近播放记录格式已变化，请更新客户端后重试');
             var seen = new Set();
-            var tracks = rows.slice().sort(function (a, b) { return (Number(b.playtime) || 0) - (Number(a.playtime) || 0); }).filter(function (track) {
+            var tracks = rows.filter(Boolean).sort(function (a, b) { return (Number(b.playtime) || 0) - (Number(a.playtime) || 0); }).filter(function (track) {
               var id = str(track && track.id);
               if (!/^\d+$/.test(id) || !str(track.name) || seen.has(id)) return false;
               seen.add(id); return true;
             }).slice(0, 50).map(function (track) {
               return { id: str(track.id), title: str(track.name), album: str(track.album && track.album.name),
-                artists: (Array.isArray(track.artists) ? track.artists : []).map(function (artist) { return str(typeof artist === 'string' ? artist : artist.name); }).filter(Boolean),
+                artists: artistNames(track.artists),
                 aliases: (Array.isArray(track.alias) ? track.alias : []).concat(Array.isArray(track.transNames) ? track.transNames : []).map(str).filter(Boolean) };
             });
             finish(null, tracks);
@@ -528,7 +536,7 @@
     function quizTrack(track) {
       if (!track || !/^\d+$/.test(str(track.id)) || !str(track.name)) return null;
       var row = { id: str(track.id), title: str(track.name), album: str(track.album && track.album.name),
-        artists: (Array.isArray(track.artists) ? track.artists : []).map(function (artist) { return str(typeof artist === 'string' ? artist : artist.name); }).filter(Boolean),
+        artists: artistNames(track.artists),
         aliases: (Array.isArray(track.alias) ? track.alias : []).concat(Array.isArray(track.transNames) ? track.transNames : []).map(str).filter(Boolean) };
       if (finite(track.duration) && track.duration > 0) row.durationMs = Number(track.duration);
       if (finite(track.playCount) && track.playCount >= 0) row.playCount = Number(track.playCount);
@@ -635,10 +643,11 @@
     function searchSongs(value, options) {
       return new Promise(function (resolve, reject) {
         var signal = options && options.signal;
-        var settled = false;
+        var settled = false, timeout = null;
         function finish(error, result) {
           if (settled) return;
           settled = true;
+          if (timeout !== null) host.clearTimeout(timeout);
           searchWaiters.delete(cancel);
           if (signal) signal.removeEventListener('abort', cancel);
           if (error) reject(error instanceof Error ? error : new Error(str(error && (error.message || error.msg) || error) || '原生歌曲搜索失败'));
@@ -657,6 +666,7 @@
           var search = nativeSearch();
           searchWaiters.add(cancel);
           if (signal) signal.addEventListener('abort', cancel, { once: true });
+          timeout = host.setTimeout(function () { finish(new Error('歌曲搜索超时，请重试')); }, 20000);
           // The native transport owns the request. Abort cancels this consumer
           // and discards its late result without touching native network handlers.
           Promise.resolve(search({ keyword: query, scene: 'normal', limit: 20, offset: 0, needCorrect: false, channel: 'suggest' }, { timeout: 15000 })).then(function (result) {
@@ -675,7 +685,7 @@
               songChoices.delete(id);
               songChoices.set(id, track);
               if (songChoices.size > 200) songChoices.delete(songChoices.keys().next().value);
-              return { id: id, title: str(track.name), aliases: Array.from(new Set(aliases.map(str).filter(Boolean))), artists: Array.isArray(artists) ? artists.map(function (artist) { return str(typeof artist === 'string' ? artist : artist.name); }).filter(Boolean) : [],
+              return { id: id, title: str(track.name), aliases: Array.from(new Set(aliases.map(str).filter(Boolean))), artists: artistNames(artists),
                 album: str(album.name), durationMs: finite(track.duration) ? Number(track.duration) : null, coverUrl: first([album.picUrl, album.cover]) };
             }).filter(Boolean);
             finish(null, songs);

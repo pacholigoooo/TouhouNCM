@@ -87,11 +87,27 @@ function mountImmersiveRuntime(version, viewCss, nativeCss, config) {
 
     const stopDialogs = watchPlayerDialogs(ui);
     dispose.push(stopDialogs);
-    const stopLyrics = watchDesktopLyrics(bridge, touhouThemes.palette);
-    dispose.push(stopLyrics);
-    dispose.push(mountDesktopLyricSettings(() => stopLyrics.getState().preferences));
-    try { dispose.push(mountDesktopLyricMenu(() => stopLyrics.getState().preferences)); }
-    catch (error) { console.warn("TouhouNCM 桌面歌词菜单", error.message); }
+    // The native lyric channel can appear after the player footer, or be
+    // absent on another client build. Keep the main view and updater usable.
+    let lyrics = null;
+    let lyricTimer = null;
+    function connectLyrics(attempt) {
+      if (destroyed) return;
+      try { lyrics = watchDesktopLyrics(bridge, touhouThemes.palette); }
+      catch (error) {
+        if (attempt < 3) lyricTimer = window.setTimeout(() => connectLyrics(attempt + 1), 1000 * (1 << attempt));
+        else console.warn("TouhouNCM 暂时使用原生桌面歌词", error.message);
+        return;
+      }
+      dispose.push(lyrics);
+      const preferences = () => lyrics.getState().preferences;
+      try { dispose.push(mountDesktopLyricSettings(preferences)); }
+      catch (error) { console.warn("TouhouNCM 桌面歌词设置", error.message); }
+      try { dispose.push(mountDesktopLyricMenu(preferences)); }
+      catch (error) { console.warn("TouhouNCM 桌面歌词菜单", error.message); }
+    }
+    dispose.push(() => { if (lyricTimer !== null) window.clearTimeout(lyricTimer); });
+    connectLyrics(0);
     dispose.push(() => setMinibarPalette(null, glass.palette));
     let lastColor;
     let detailState;
@@ -112,11 +128,17 @@ function mountImmersiveRuntime(version, viewCss, nativeCss, config) {
     dispose.push(stopWatching);
     runtime = {
       version, releaseVersion: config.version, updates,
+      isCurrent(release, build) {
+        return !destroyed && window.__pachiImmersive === runtime && window.NCMImmersiveBridge === bridge &&
+          release === runtime.releaseVersion && build === runtime.version &&
+          ui.host.isConnected && sheet.isConnected && runtime.updates?.isConnected === true &&
+          typeof runtime.updates.nativeSync === "function" && runtime.updates.getState?.()?.version === release;
+      },
       state: () => ui.getState(),
       openSettings: ui.openSettings,
-      desktopLyrics: stopLyrics.getState,
-      desktopCaption: stopLyrics.caption,
-      desktopAction: stopLyrics.action,
+      desktopLyrics: () => lyrics?.getState() ?? { enabled: false },
+      desktopCaption: key => lyrics ? lyrics.caption(key) : "null",
+      desktopAction: type => lyrics ? lyrics.action(type) : false,
       miniSnapshot: makeMiniSnapshot(bridge, glass, touhouThemes.palette),
       miniAction: bridge.miniAction,
       characterExportReady: session => characterExport?.nativeReady(session),
